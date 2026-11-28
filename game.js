@@ -40,12 +40,23 @@
   settings.music = !!settings.music;
   settings.theme = settings.theme === 'light' ? 'light' : 'dark';
 
+  const POUR_MS = 640;
   const state = {
     screen: 'menu', level: 1, board: [], initial: [], solution: [],
     moves: 0, elapsed: 0, history: [], selected: -1,
     animating: false, paused: false, timer: null,
-    hintTimeout: null, confirmAction: null
+    hintTimeout: null, confirmAction: null,
+    animationToken: 0, animationTimer: null, animationFrame: null,
+    pourSound: null, unlockTimer: null, winPlayed: false,
+    // Small bounded log used by automated verification.
+    telemetry: { audio: [], haptics: [] }
   };
+
+  function logTelemetry(kind, value) {
+    const list = state.telemetry[kind];
+    list.push(value);
+    if (list.length > 80) list.shift();
+  }
 
   const screens = { menu: $('menu-screen'), levels: $('levels-screen'), game: $('game-screen') };
   const boardEl = $('board');
@@ -78,31 +89,67 @@
     osc.stop(start + duration + 0.03);
   }
 
-  function noiseBurst(ctx, duration, volume, freq) {
-    const len = Math.max(1, Math.floor(ctx.sampleRate * duration));
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = freq || 900;
-    filter.Q.value = 1.1;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(volume, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
-    src.connect(filter).connect(gain).connect(ctx.destination);
-    src.start();
+  /* Running-water sound: filtered noise with a rising/falling filter sweep
+   * plus a few randomised bubble tones. Generated on demand so there are no
+   * audio files to load and no autoplay delay after a user gesture. */
+  function startPourSound(duration) {
+    if (!settings.sound) return;
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    stopPourSound();
+    try {
+      const dur = Math.max(0.2, duration || POUR_MS / 1000);
+      const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let brown = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        brown = (brown + 0.02 * white) / 1.02;
+        const t = i / len;
+        data[i] = (brown * 3.2 + white * 0.35) * Math.sin(Math.PI * Math.min(1, t));
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      const base = 620 + Math.round(Math.random() * 380);
+      filter.frequency.setValueAtTime(base * 0.7, ctx.currentTime);
+      filter.frequency.linearRampToValueAtTime(base * 1.35, ctx.currentTime + dur * 0.45);
+      filter.frequency.linearRampToValueAtTime(base * 0.85, ctx.currentTime + dur);
+      filter.Q.value = 0.9;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.075, ctx.currentTime + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+      src.connect(filter).connect(gain).connect(ctx.destination);
+      src.start();
+
+      // A few soft "glugs" make each pour slightly different.
+      const bubbles = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < bubbles; i++) {
+        const offset = 0.08 + Math.random() * (dur - 0.28);
+        tone(ctx, 180 + Math.random() * 260, offset, 0.08 + Math.random() * 0.06, 'sine', 0.022);
+      }
+      state.pourSound = { src, gain };
+      src.onended = () => { if (state.pourSound && state.pourSound.src === src) state.pourSound = null; };
+    } catch (e) { state.pourSound = null; }
   }
 
-  function sfx(kind) {
+  function stopPourSound() {
+    if (!state.pourSound) return;
+    try { state.pourSound.gain.gain.cancelScheduledValues(audioCtx.currentTime); state.pourSound.gain.gain.setValueAtTime(0.0001, audioCtx.currentTime); state.pourSound.src.stop(); } catch (e) { /* already stopped */ }
+    state.pourSound = null;
+  }
+
+  function sfx(kind, duration) {
     if (!settings.sound) return;
+    logTelemetry('audio', kind);
     const ctx = ensureAudio();
     if (!ctx) return;
     try {
       if (kind === 'select') tone(ctx, 680, 0, 0.08, 'triangle', 0.05);
-      else if (kind === 'pour') { noiseBurst(ctx, 0.42, 0.055, 780); tone(ctx, 300, 0.04, 0.28, 'sine', 0.03); }
+      else if (kind === 'pour') startPourSound((duration || POUR_MS) / 1000);
       else if (kind === 'undo') { tone(ctx, 520, 0, 0.09, 'triangle', 0.05); tone(ctx, 340, 0.07, 0.12, 'triangle', 0.045); }
       else if (kind === 'click') tone(ctx, 620, 0, 0.055, 'square', 0.032);
       else if (kind === 'error') tone(ctx, 180, 0, 0.12, 'sawtooth', 0.035);
@@ -144,7 +191,17 @@
     musicNodes = null;
   }
 
+  const HAPTICS = {
+    select: 15,
+    pour: 30,
+    invalid: [20, 30, 20],
+    complete: [50, 40, 100]
+  };
+
   function vibrate(pattern) {
+    // Log the requested pattern even on devices without vibration so the
+    // behaviour is verifiable and the fallback remains graceful.
+    logTelemetry('haptics', Array.isArray(pattern) ? pattern.slice() : pattern);
     if (!settings.vibration || !navigator.vibrate) return;
     if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
     try { navigator.vibrate(pattern); } catch (e) { /* unsupported */ }
@@ -255,7 +312,7 @@
       btn.setAttribute('aria-label', 'Level ' + id + (locked ? ', locked' : ''));
       btn.innerHTML = '<span class="lvl-num">' + (locked ? '🔒 ' + id : id) + '</span><span class="lvl-stars">' + (locked ? '' : starText(stars)) + '</span>';
       btn.addEventListener('click', () => {
-        if (locked) { sfx('error'); vibrate(25); return; }
+        if (locked) { sfx('error'); vibrate(HAPTICS.invalid); return; }
         sfx('click'); startLevel(id);
       });
       grid.appendChild(btn);
@@ -336,22 +393,24 @@
     if (state.animating || state.paused || state.screen !== 'game') return;
     ensureAudio();
     if (state.selected === -1) {
-      if (!state.board[i].length) { sfx('error'); vibrate(20); return; }
+      if (!state.board[i].length) { sfx('error'); vibrate(HAPTICS.invalid); return; }
       state.selected = i;
       sfx('select');
+      vibrate(HAPTICS.select);
       renderBoard();
       return;
     }
     if (state.selected === i) {
       state.selected = -1;
       sfx('select');
+      vibrate(HAPTICS.select);
       renderBoard();
       return;
     }
     const from = state.selected;
     const info = canPour(from, i);
     if (!info.ok) {
-      sfx('error'); vibrate(30);
+      sfx('error'); vibrate(HAPTICS.invalid);
       const tube = boardEl.children[i];
       if (tube) { tube.classList.add('invalid'); setTimeout(() => tube.classList.remove('invalid'), 320); }
       return;
@@ -360,64 +419,198 @@
     performPour(from, i, info);
   }
 
+  function pourDuration(amount) { return POUR_MS + Math.max(0, amount - 1) * 70; }
+
+  /* Stop any in-flight pour immediately. Every async step checks its token,
+   * so a stale completion can never mutate the board after a restart/home. */
+  function cancelAnimation() {
+    state.animationToken++;
+    if (state.animationTimer) { clearTimeout(state.animationTimer); state.animationTimer = null; }
+    if (state.animationFrame) { cancelAnimationFrame(state.animationFrame); state.animationFrame = null; }
+    stopPourSound();
+    if (boardEl) {
+      boardEl.querySelectorAll('.pour-stream,.pour-fill,.pour-surface,.pour-wave').forEach(el => el.remove());
+      boardEl.querySelectorAll('.pouring-source,.pouring-dest,.pour-out').forEach(el => {
+        el.classList.remove('pouring-source', 'pouring-dest', 'pour-out');
+        el.style.removeProperty('--tilt');
+      });
+    }
+    state.animating = false;
+  }
+
+  /* Offline-generated data is trusted only after this cheap structural check
+   * and replay of the stored solution. It is O(moves), so it never blocks. */
+  function validateLevel(level) {
+    if (!level || !Array.isArray(level.tubes) || !Number.isInteger(level.colors)) return false;
+    const colors = level.colors;
+    const tubes = level.tubes;
+    if (colors < 1 || colors > COLORS.length || tubes.length !== colors + 2) return false;
+    let empties = 0;
+    const counts = new Array(colors).fill(0);
+    for (const tube of tubes) {
+      if (!Array.isArray(tube) || tube.length > 4) return false;
+      if (!tube.length) empties++;
+      for (const v of tube) {
+        if (!Number.isInteger(v) || v < 0 || v >= colors) return false;
+        counts[v]++;
+      }
+    }
+    if (empties !== 2 || counts.some(n => n !== 4)) return false;
+    const solved = b => b.filter(t => t.length).length === colors &&
+      b.every(t => !t.length || (t.length === 4 && t.every(v => v === t[0])));
+    if (solved(tubes)) return false;
+    if (!Array.isArray(level.solution) || !level.solution.length) return false;
+    const b = cloneBoard(tubes);
+    for (const m of level.solution) {
+      if (!m || !Number.isInteger(m.from) || !Number.isInteger(m.to) || !Number.isInteger(m.amount)) return false;
+      const src = b[m.from], dst = b[m.to];
+      if (!src || !dst || !src.length || dst.length >= 4) return false;
+      const c = src[src.length - 1];
+      if (dst.length && dst[dst.length - 1] !== c) return false;
+      let run = 1;
+      for (let k = src.length - 2; k >= 0 && src[k] === c; k--) run++;
+      if (m.amount !== Math.min(run, 4 - dst.length)) return false;
+      for (let k = 0; k < m.amount; k++) dst.push(src.pop());
+    }
+    return solved(b);
+  }
+
+  const validityCache = new Map();
+  function levelIsValid(id) {
+    if (!validityCache.has(id)) validityCache.set(id, validateLevel(LEVELS[id - 1]));
+    return validityCache.get(id);
+  }
+
   function performPour(from, to, info) {
+    const token = ++state.animationToken;
     state.animating = true;
     const prev = cloneBoard(state.board);
     for (let k = 0; k < info.amount; k++) state.board[to].push(state.board[from].pop());
     state.moves++;
     state.history.push({ board: prev, from, to, amount: info.amount });
     updateHUD();
-    sfx('pour');
-    vibrate(45);
-    renderPourAnimation(from, to, info, prev, () => {
+    const duration = pourDuration(info.amount);
+    sfx('pour', duration);
+    vibrate(HAPTICS.pour);
+    renderPourAnimation(from, to, info, prev, duration, token, () => {
       state.animating = false;
       renderBoard();
       if (checkWin()) onWin();
     });
   }
 
-  function renderPourAnimation(from, to, info, prev, done) {
+  function renderPourAnimation(from, to, info, prev, duration, token, done) {
     renderBoardFrom(prev, false, -1);
     const tubes = boardEl.querySelectorAll('.tube');
     const srcTube = tubes[from], dstTube = tubes[to];
-    if (!srcTube || !dstTube) { done(); return; }
+    if (!srcTube || !dstTube || token !== state.animationToken) { done(); return; }
 
-    const outLayers = Array.from(srcTube.querySelectorAll('.layer')).slice(-info.amount);
-    outLayers.forEach((layer, idx) => { layer.style.animationDelay = (idx * 55) + 'ms'; layer.classList.add('out'); });
-    for (let k = 0; k < info.amount; k++) {
-      const layer = makeLayer(info.color, prev[to].length + k, 'in');
-      layer.style.animationDelay = (70 + k * 60) + 'ms';
-      dstTube.querySelector('.water').appendChild(layer);
+    const srcWater = srcTube.querySelector('.water');
+    const dstWater = dstTube.querySelector('.water');
+    const allLayers = Array.from(srcWater.querySelectorAll('.layer'));
+    const outLayers = allLayers.slice(-info.amount);
+    const remainLayers = allLayers.slice(0, -info.amount);
+
+    // The CSS animation and the numeric timer share these values, so visuals
+    // and game state finish together even for multi-unit pours.
+    const pourMs = Math.round(duration * 0.82);
+    const delayMs = Math.round(duration * 0.1);
+    const stepMs = Math.round((pourMs * 0.55) / info.amount);
+    srcTube.style.setProperty('--pour-delay', delayMs + 'ms');
+    dstWater.style.setProperty('--pour-dur', pourMs + 'ms');
+    dstWater.style.setProperty('--pour-delay', delayMs + 'ms');
+
+    outLayers.forEach((layer, idx) => {
+      layer.style.setProperty('--out-delay', (delayMs + (info.amount - 1 - idx) * stepMs) + 'ms');
+      layer.classList.add('pour-out');
+    });
+    if (remainLayers.length) {
+      const wave = document.createElement('i');
+      wave.className = 'pour-wave';
+      remainLayers[remainLayers.length - 1].appendChild(wave);
     }
+
+    const fill = document.createElement('div');
+    fill.className = 'pour-fill';
+    fill.style.bottom = (prev[to].length * 25) + '%';
+    fill.style.height = (info.amount * 25) + '%';
+    const c = COLORS[info.color];
+    fill.style.setProperty('--grad', 'linear-gradient(180deg,' + c.light + ',' + c.base + ' 45%,' + c.dark + ')');
+    const surface = document.createElement('i');
+    surface.className = 'pour-surface';
+    surface.style.bottom = ((prev[to].length + info.amount) * 25) + '%';
+    dstWater.appendChild(fill);
+    dstWater.appendChild(surface);
     dstTube.classList.add('pouring-dest');
 
-    requestAnimationFrame(() => {
+    state.animationFrame = requestAnimationFrame(() => {
+      state.animationFrame = null;
+      if (token !== state.animationToken) return;
       const boardRect = boardEl.getBoundingClientRect();
       const sr = srcTube.querySelector('.glass').getBoundingClientRect();
       const dr = dstTube.querySelector('.glass').getBoundingClientRect();
       const x1 = sr.left + sr.width / 2 - boardRect.left;
-      const y1 = sr.top - boardRect.top + 6;
+      const y1 = sr.top - boardRect.top + 8;
       const x2 = dr.left + dr.width / 2 - boardRect.left;
-      const y2 = dr.top - boardRect.top + 6;
+      const y2 = dr.top - boardRect.top + 8;
       const dx = x2 - x1, dy = y2 - y1;
       const dist = Math.max(1, Math.hypot(dx, dy));
-      const angle = Math.atan2(dy, dx) * 180 / Math.PI;
 
-      srcTube.style.setProperty('--tilt', (dx >= 0 ? 22 : -22) + 'deg');
+      srcTube.style.setProperty('--tilt', (dx >= 0 ? 20 : -20) + 'deg');
       srcTube.classList.add('pouring-source');
+      surface.style.setProperty('--rise', Math.max(0, dstWater.clientHeight * info.amount / 4) + 'px');
 
-      const stream = document.createElement('div');
-      stream.className = 'stream';
-      stream.style.left = x1 + 'px';
-      stream.style.top = y1 + 'px';
-      stream.style.width = dist + 'px';
-      stream.style.setProperty('--angle', angle + 'deg');
-      const c = COLORS[info.color];
-      stream.style.background = 'linear-gradient(90deg,' + c.light + ',' + c.base + ')';
-      stream.style.color = c.base;
-      boardEl.appendChild(stream);
+      // A curved SVG stream stays connected when tubes wrap onto a new row.
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'pour-stream');
+      svg.style.color = c.base;
+      svg.setAttribute('viewBox', '0 0 ' + Math.max(1, boardRect.width) + ' ' + Math.max(1, boardRect.height));
+      svg.setAttribute('preserveAspectRatio', 'none');
+      const defs = document.createElementNS(ns, 'defs');
+      const grad = document.createElementNS(ns, 'linearGradient');
+      const gid = 'pour-grad-' + token;
+      grad.setAttribute('id', gid);
+      grad.setAttribute('x1', '0'); grad.setAttribute('y1', '0');
+      grad.setAttribute('x2', '1'); grad.setAttribute('y2', '0');
+      [['0%', c.light], ['55%', c.base], ['100%', c.dark]].forEach(stopSpec => {
+        const stop = document.createElementNS(ns, 'stop');
+        stop.setAttribute('offset', stopSpec[0]);
+        stop.setAttribute('stop-color', stopSpec[1]);
+        grad.appendChild(stop);
+      });
+      defs.appendChild(grad);
+      svg.appendChild(defs);
 
-      setTimeout(() => { if (stream.parentNode) stream.parentNode.removeChild(stream); done(); }, 640);
+      const cx = (x1 + x2) / 2;
+      const cy = Math.max(y1, y2) + Math.min(52, dist * 0.14);
+      const d = 'M ' + x1 + ' ' + y1 + ' Q ' + cx + ' ' + cy + ' ' + x2 + ' ' + y2;
+      [['pour-stream-path', 'url(#' + gid + ')', 8], ['pour-stream-shine', 'rgba(255,255,255,.6)', 2]].forEach(spec => {
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('class', spec[0]);
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', spec[1]);
+        path.setAttribute('stroke-width', spec[2]);
+        path.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(path);
+      });
+      boardEl.appendChild(svg);
+      svg.style.setProperty('--stream-dur', pourMs + 'ms');
+      svg.style.setProperty('--stream-delay', delayMs + 'ms');
+
+      // Return the tilted tube smoothly before committing the final board.
+      const returnMs = 140;
+      state.animationTimer = setTimeout(() => {
+        if (token !== state.animationToken) return;
+        srcTube.classList.remove('pouring-source');
+        dstTube.classList.remove('pouring-dest');
+        state.animationTimer = setTimeout(() => {
+          if (token !== state.animationToken) return;
+          state.animationTimer = null;
+          done();
+        }, returnMs);
+      }, Math.max(0, duration - returnMs));
     });
   }
 
@@ -431,7 +624,7 @@
     renderBoard();
     updateHUD();
     sfx('undo');
-    vibrate(25);
+    vibrate(HAPTICS.select);
   }
 
   function startTimer() {
@@ -445,11 +638,16 @@
 
   function clearTimer() { if (state.timer) { clearInterval(state.timer); state.timer = null; } }
 
+  function clearUnlockTimer() { if (state.unlockTimer) { clearTimeout(state.unlockTimer); state.unlockTimer = null; } }
+
   function startLevel(id) {
-    if (id < 1 || id > LEVELS.length || id > progress.unlocked) return;
-    clearTimer(); clearHint();
+    if (id < 1 || id > LEVELS.length || id > progress.unlocked) return false;
+    if (!levelIsValid(id)) { console.warn('Skipping invalid level data for level', id); return false; }
+    cancelAnimation();
+    clearTimer(); clearHint(); clearUnlockTimer();
     const level = LEVELS[id - 1];
     state.level = id;
+    state.winPlayed = false;
     state.initial = cloneBoard(level.tubes);
     state.board = cloneBoard(level.tubes);
     state.solution = level.solution.map(m => ({ from: m.from, to: m.to, amount: m.amount }));
@@ -464,10 +662,12 @@
     showScreen('game');
     requestAnimationFrame(sizeTubes);
     startTimer();
+    return true;
   }
 
   function showMenu() {
-    clearTimer(); clearHint();
+    cancelAnimation();
+    clearTimer(); clearHint(); clearUnlockTimer();
     state.paused = false;
     $('pause-modal').hidden = true;
     $('victory-modal').hidden = true;
@@ -494,6 +694,10 @@
   }
 
   function onWin() {
+    // Completion is evaluated only after the pour animation finishes, and
+    // exactly once per level even if another move lands on a solved board.
+    if (state.winPlayed) return;
+    state.winPlayed = true;
     clearTimer();
     const level = LEVELS[state.level - 1];
     const stars = state.moves <= level.par3 ? 3 : state.moves <= level.par2 ? 2 : 1;
@@ -517,9 +721,12 @@
     $('victory-next').textContent = state.level >= LEVELS.length ? 'ALL DONE' : 'NEXT LEVEL';
     $('victory-modal').hidden = false;
     sfx('win');
-    vibrate([60, 40, 90]);
+    vibrate(HAPTICS.complete);
     launchConfetti();
-    if (unlockedNew) setTimeout(() => sfx('unlock'), 500);
+    if (unlockedNew) {
+      clearUnlockTimer();
+      state.unlockTimer = setTimeout(() => { state.unlockTimer = null; sfx('unlock'); }, 500);
+    }
   }
 
   /* ---------------- Hint solver ---------------- */
@@ -619,6 +826,11 @@
   $('btn-levels').addEventListener('click', () => { sfx('click'); openLevels(); });
   $('levels-back').addEventListener('click', () => { sfx('click'); showMenu(); });
   $('btn-settings').addEventListener('click', () => { sfx('click'); $('settings-modal').hidden = false; });
+  $('btn-game-settings').addEventListener('click', () => {
+    if (state.animating) return;
+    sfx('click');
+    $('settings-modal').hidden = false;
+  });
   $('settings-close').addEventListener('click', () => { sfx('click'); $('settings-modal').hidden = true; });
   $('btn-sound-menu').addEventListener('click', () => {
     settings.sound = !settings.sound;
@@ -656,6 +868,7 @@
       applyTheme();
       updateSettingsUI();
       if (key === 'music') { if (settings.music) startMusic(); else stopMusic(); }
+      if (key === 'sound' && !settings.sound) stopPourSound();
       sfx('click');
     });
   });
@@ -707,21 +920,39 @@
     checkWin,
     startLevel,
     stopTimer: clearTimer,
-    applyMoveInstant(from, to, silent) {
+    validateLevel,
+    validateAllLevels() { return LEVELS.map((level, i) => validateLevel(level)); },
+    cancelAnimation,
+    levelIsValid,
+    HAPTICS,
+    POUR_MS,
+    pourDuration,
+    pourAnimated(from, to) {
+      if (state.animating || state.paused || state.screen !== 'game') return false;
+      const info = canPour(from, to);
+      if (!info.ok) return false;
+      state.selected = -1;
+      performPour(from, to, info);
+      return true;
+    },
+    applyMoveInstant(from, to, silent, skipRender) {
       if (state.animating) return false;
       const info = canPour(from, to);
       if (!info.ok) return false;
       for (let k = 0; k < info.amount; k++) state.board[to].push(state.board[from].pop());
       state.moves++;
-      renderBoard();
+      state.selected = -1;
+      if (!skipRender) renderBoard();
       updateHUD();
       if (checkWin() && !silent) onWin();
       return true;
     },
     solveLevel(id, silent) {
       const level = LEVELS[id - 1];
-      if (!level) return false;
-      clearTimer(); clearHint();
+      if (!level || !validateLevel(level)) return false;
+      cancelAnimation();
+      clearTimer(); clearHint(); clearUnlockTimer();
+      state.winPlayed = false;
       state.level = id;
       state.initial = cloneBoard(level.tubes);
       state.board = cloneBoard(level.tubes);
@@ -731,8 +962,9 @@
       renderBoard();
       showScreen('game');
       for (const m of level.solution) {
-        if (!this.applyMoveInstant(m.from, m.to, true)) return false;
+        if (!this.applyMoveInstant(m.from, m.to, true, true)) return false;
       }
+      renderBoard();
       return checkWin();
     }
   };
