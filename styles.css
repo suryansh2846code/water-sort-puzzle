@@ -241,6 +241,70 @@ body.light .btn-primary { color: #fff; }
 .stream::after { content: ""; position: absolute; right: -5px; top: -3px; width: 14px; height: 14px; border-radius: 50%; background: inherit; filter: blur(1px); }
 @keyframes streamFlow { 0% { opacity: 0; transform: rotate(var(--angle)) scaleX(.1); } 18% { opacity: 1; } 80% { opacity: 1; transform: rotate(var(--angle)) scaleX(1); } 100% { opacity: 0; transform: rotate(var(--angle)) scaleX(1); } }
 
+/* ---------------- Realistic pouring ---------------- */
+/* Gently curved menisci and layered highlights keep each unit reading as a
+   rounded volume of liquid rather than a flat rectangle. */
+.layer { border-radius: 42% 42% 0 0 / 6px 6px 0 0; }
+.layer::after {
+  height: 5px; border-radius: 50%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.58) 45%, transparent);
+}
+.layer.pour-out {
+  animation: layerDrain var(--pour-dur, 520ms) cubic-bezier(.45,0,.7,1) var(--out-delay, 0ms) forwards;
+}
+@keyframes layerDrain { to { transform: translateY(-105%); opacity: 0; } }
+
+.pour-wave {
+  position: absolute; left: -2%; right: -2%; top: -3px; height: 7px; z-index: 2;
+  border-radius: 50%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent);
+  animation: waveSway .42s ease-in-out infinite alternate;
+}
+@keyframes waveSway { from { transform: translateX(-3%) scaleY(.75); } to { transform: translateX(3%) scaleY(1.25); } }
+
+.pour-fill {
+  position: absolute; left: 0; right: 0; z-index: 2;
+  background: var(--grad);
+  border-radius: 42% 42% 0 0 / 6px 6px 0 0;
+  box-shadow: inset 0 3px 0 rgba(255,255,255,.3), inset 0 -4px 8px rgba(0,0,0,.15);
+  transform-origin: 50% 100%;
+  animation: pourFill var(--pour-dur, 520ms) cubic-bezier(.25,.8,.3,1) var(--pour-delay, 80ms) both;
+}
+@keyframes pourFill { from { transform: scaleY(.02); } to { transform: scaleY(1); } }
+
+.pour-surface {
+  position: absolute; left: -1%; right: -1%; height: 6px; z-index: 4;
+  border-radius: 50%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.7) 45%, transparent);
+  box-shadow: 0 0 8px rgba(255,255,255,.35);
+  animation:
+    surfaceRise var(--pour-dur, 520ms) cubic-bezier(.25,.8,.3,1) var(--pour-delay, 80ms) both,
+    waveSway .35s ease-in-out .1s infinite alternate;
+}
+@keyframes surfaceRise { from { transform: translateY(var(--rise, 0px)); } to { transform: translateY(0); } }
+
+.tube.pouring-source {
+  transform: translateY(-16px) rotate(var(--tilt, 20deg));
+  transition: transform .18s cubic-bezier(.25,.9,.3,1.25), filter .18s ease;
+  filter: drop-shadow(0 16px 20px rgba(0,0,0,.4));
+  z-index: 6;
+}
+.tube.pouring-dest { z-index: 5; }
+.tube.pouring-dest .glass {
+  border-color: color-mix(in srgb, var(--cyan) 65%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--cyan) 35%, transparent), inset 0 0 16px rgba(255,255,255,.2);
+}
+
+.pour-stream {
+  position: absolute; inset: 0; width: 100%; height: 100%; z-index: 20;
+  pointer-events: none; overflow: visible;
+  animation: streamFade var(--stream-dur, 520ms) ease-in-out var(--stream-delay, 80ms) both;
+}
+.pour-stream-path { filter: drop-shadow(0 0 5px currentColor); }
+.pour-stream-shine { stroke-dasharray: 7 13; animation: streamFlowDash .42s linear infinite; }
+@keyframes streamFade { 0% { opacity: 0; } 12% { opacity: 1; } 82% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes streamFlowDash { to { stroke-dashoffset: -40; } }
+
 /* ---------------- Modals ---------------- */
 .overlay { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 18px; background: rgba(3, 12, 24, .76); backdrop-filter: blur(9px); animation: fadeIn .18s ease both; }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
