@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<link rel="icon" href="data:," />
+<title>Water Sort Puzzle — Aqua Arena</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="ambient" aria-hidden="true"><span></span><span></span><span></span></div>
+
+<main id="app">
+  <!-- ===================== MAIN MENU ===================== -->
+  <section class="screen menu-screen" id="menu-screen">
+    <div class="card menu-card">
+      <div class="hero-art" aria-hidden="true">
+        <div class="hero-tube"><i style="--i:0;--c:#ff5d8f"></i><i style="--i:1;--c:#4cc9ff"></i><i style="--i:2;--c:#ffd166"></i></div>
+        <div class="hero-tube"><i style="--i:0;--c:#a855f7"></i><i style="--i:1;--c:#4ade80"></i></div>
+        <div class="hero-tube"><i style="--i:0;--c:#ff8c42"></i></div>
+        <div class="hero-bubble b1"></div><div class="hero-bubble b2"></div><div class="hero-bubble b3"></div>
+      </div>
+
+      <h1 class="game-title">WATER SORT <span>PUZZLE</span></h1>
+      <p class="tagline">Pour. Mix. Sort. Relax.</p>
+
+      <div class="menu-stats">
+        <div class="stat-box"><small>CURRENT LEVEL</small><strong id="menu-level">1</strong></div>
+        <div class="stat-box"><small>TOTAL STARS</small><strong id="menu-stars">0</strong></div>
+      </div>
+
+      <div class="menu-actions">
+        <button class="btn btn-primary btn-xl" id="btn-play">▶ &nbsp;PLAY</button>
+        <div class="menu-row">
+          <button class="btn btn-lg" id="btn-levels">▦ &nbsp;LEVELS</button>
+          <button class="btn btn-lg" id="btn-settings">⚙ &nbsp;SETTINGS</button>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btn-sound-menu">🔊 &nbsp;SOUND ON</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== LEVEL SELECT ===================== -->
+  <section class="screen" id="levels-screen" hidden>
+    <header class="topbar">
+      <button class="btn btn-sm" id="levels-back">← Back</button>
+      <div class="top-title">LEVEL SELECT</div>
+      <div class="top-star">⭐ <span id="levels-stars">0</span></div>
+    </header>
+    <div class="card levels-card">
+      <p class="levels-hint">Complete a level to unlock the next one</p>
+      <div class="levels-grid" id="levels-grid"></div>
+    </div>
+  </section>
+
+  <!-- ===================== GAME ===================== -->
+  <section class="screen" id="game-screen" hidden>
+    <header class="topbar game-topbar">
+      <div class="game-level-pill">LEVEL <b id="game-level">1</b></div>
+      <div class="game-stat-pill">MOVES <b id="game-moves">0</b></div>
+      <div class="game-stat-pill">TIME <b id="game-time">00:00</b></div>
+      <div class="game-tools">
+        <button class="icon-btn" id="btn-undo" title="Undo" aria-label="Undo">↶</button>
+        <button class="icon-btn" id="btn-restart" title="Restart" aria-label="Restart">⟳</button>
+        <button class="icon-btn hint-btn" id="btn-hint" title="Hint" aria-label="Hint">💡<span id="hint-count">5</span></button>
+        <button class="icon-btn" id="btn-pause" title="Pause" aria-label="Pause">⏸</button>
+        <button class="icon-btn" id="btn-home" title="Home" aria-label="Home">⌂</button>
+      </div>
+    </header>
+
+    <div class="card board-card">
+      <div class="hint-banner" id="hint-banner" hidden></div>
+      <div class="board" id="board" aria-label="Water sort tubes"></div>
+      <p class="board-tip" id="board-tip">Tap a tube, then tap another to pour</p>
+    </div>
+  </section>
+</main>
+
+<!-- ===================== PAUSE MODAL ===================== -->
+<div class="overlay" id="pause-modal" hidden>
+  <div class="card modal" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+    <div class="modal-icon">⏸</div>
+    <h2 id="pause-title">PAUSED</h2>
+    <p>Take a breath. Your puzzle will be right here.</p>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="pause-resume">RESUME</button>
+      <button class="btn" id="pause-restart">RESTART</button>
+      <button class="btn btn-ghost" id="pause-home">HOME</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== VICTORY MODAL ===================== -->
+<div class="overlay" id="victory-modal" hidden>
+  <div class="card modal victory-modal" role="dialog" aria-modal="true" aria-labelledby="victory-title">
+    <div class="victory-glow"></div>
+    <div class="modal-icon trophy">🏆</div>
+    <h2 id="victory-title" class="victory-heading">CONGRATULATIONS!</h2>
+    <p id="victory-sub">Level 1 completed</p>
+    <div class="victory-stars" id="victory-stars">★★★</div>
+    <div class="victory-stats">
+      <div><small>MOVES</small><b id="victory-moves">0</b></div>
+      <div><small>TIME</small><b id="victory-time">00:00</b></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="victory-next">NEXT LEVEL</button>
+      <button class="btn" id="victory-replay">REPLAY</button>
+      <button class="btn btn-ghost" id="victory-home">HOME</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== SETTINGS MODAL ===================== -->
+<div class="overlay" id="settings-modal" hidden>
+  <div class="card modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <h2 id="settings-title">⚙ SETTINGS</h2>
+    <div class="setting-list">
+      <div class="setting-row"><span>🔊 Sound effects</span><button class="btn btn-sm toggle" id="set-sound" data-setting="sound">ON</button></div>
+      <div class="setting-row"><span>🎵 Music</span><button class="btn btn-sm toggle" id="set-music" data-setting="music">OFF</button></div>
+      <div class="setting-row"><span>📳 Vibration</span><button class="btn btn-sm toggle" id="set-vibration" data-setting="vibration">ON</button></div>
+      <div class="setting-row"><span>☀️ Theme</span><button class="btn btn-sm toggle" id="set-theme" data-setting="theme">DARK</button></div>
+      <div class="setting-row"><span>🗑 Reset all progress</span><button class="btn btn-sm btn-danger" id="btn-reset-progress">RESET</button></div>
+    </div>
+    <div class="modal-actions"><button class="btn btn-primary" id="settings-close">DONE</button></div>
+  </div>
+</div>
+
+<!-- ===================== CONFIRM MODAL ===================== -->
+<div class="overlay" id="confirm-modal" hidden>
+  <div class="card modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-icon">⚠️</div>
+    <h2 id="confirm-title">ARE YOU SURE?</h2>
+    <p id="confirm-message">This cannot be undone.</p>
+    <div class="modal-actions">
+      <button class="btn btn-danger" id="confirm-yes">YES</button>
+      <button class="btn" id="confirm-no">CANCEL</button>
+    </div>
+  </div>
+</div>
+
+<canvas id="confetti" hidden></canvas>
+
+<script src="levels.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
