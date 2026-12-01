@@ -429,10 +429,12 @@
     if (state.animationFrame) { cancelAnimationFrame(state.animationFrame); state.animationFrame = null; }
     stopPourSound();
     if (boardEl) {
-      boardEl.querySelectorAll('.pour-stream,.pour-fill,.pour-surface,.pour-wave').forEach(el => el.remove());
+      boardEl.querySelectorAll('.pour-stream,.pour-fill,.pour-surface,.pour-wave,.pour-splash').forEach(el => el.remove());
       boardEl.querySelectorAll('.pouring-source,.pouring-dest,.pour-out').forEach(el => {
         el.classList.remove('pouring-source', 'pouring-dest', 'pour-out');
         el.style.removeProperty('--tilt');
+        el.style.removeProperty('--shift-x');
+        el.style.removeProperty('--shift-y');
       });
     }
     state.animating = false;
@@ -511,12 +513,15 @@
     const outLayers = allLayers.slice(-info.amount);
     const remainLayers = allLayers.slice(0, -info.amount);
 
-    // The CSS animation and the numeric timer share these values, so visuals
-    // and game state finish together even for multi-unit pours.
-    const pourMs = Math.round(duration * 0.82);
+    // The CSS animations and the numeric timer share this timeline, so the
+    // liquid lands, the stream stops, and the bottle returns without overlap.
+    const returnMs = 220;
     const delayMs = Math.round(duration * 0.1);
-    const stepMs = Math.round((pourMs * 0.55) / info.amount);
+    const pourMs = Math.max(200, duration - returnMs - delayMs - 20);
+    const outMs = Math.max(150, Math.round(pourMs * 0.38));
+    const stepMs = Math.round((pourMs * 0.45) / info.amount);
     srcTube.style.setProperty('--pour-delay', delayMs + 'ms');
+    srcWater.style.setProperty('--out-dur', outMs + 'ms');
     dstWater.style.setProperty('--pour-dur', pourMs + 'ms');
     dstWater.style.setProperty('--pour-delay', delayMs + 'ms');
 
@@ -543,21 +548,41 @@
     dstWater.appendChild(surface);
     dstTube.classList.add('pouring-dest');
 
+    const splash = document.createElement('i');
+    splash.className = 'pour-splash';
+    splash.style.animationDelay = Math.max(80, Math.round(duration * 0.14)) + 'ms';
+    dstTube.appendChild(splash);
+
     state.animationFrame = requestAnimationFrame(() => {
       state.animationFrame = null;
       if (token !== state.animationToken) return;
       const boardRect = boardEl.getBoundingClientRect();
       const sr = srcTube.querySelector('.glass').getBoundingClientRect();
       const dr = dstTube.querySelector('.glass').getBoundingClientRect();
-      const x1 = sr.left + sr.width / 2 - boardRect.left;
-      const y1 = sr.top - boardRect.top + 8;
+      const targetDx = (dr.left + dr.width / 2) - (sr.left + sr.width / 2);
+
+      // Slide the source bottle toward the destination and tilt it from near
+      // its base, so the pour looks like a real bottle leaving its slot.
+      const shiftX = Math.max(-36, Math.min(36, targetDx * 0.18));
+      const shiftY = -18 - Math.min(12, Math.abs(targetDx) * 0.04);
+      const tilt = targetDx >= 0 ? 24 : -24;
+      srcTube.style.setProperty('--shift-x', shiftX.toFixed(1) + 'px');
+      srcTube.style.setProperty('--shift-y', shiftY.toFixed(1) + 'px');
+      srcTube.style.setProperty('--tilt', tilt + 'deg');
+      srcTube.classList.add('pouring-source');
+
+      // Work out where the tilted lip actually ends up so the stream stays
+      // attached to the glass instead of floating beside it.
+      const angle = tilt * Math.PI / 180;
+      const originX = sr.left + sr.width / 2 + shiftX;
+      const originY = sr.top + sr.height * 0.92 + shiftY;
+      const x1 = originX - boardRect.left + Math.sin(angle) * sr.height * 0.92;
+      const y1 = originY - boardRect.top - Math.cos(angle) * sr.height * 0.92 + 7;
       const x2 = dr.left + dr.width / 2 - boardRect.left;
-      const y2 = dr.top - boardRect.top + 8;
+      const y2 = dr.top - boardRect.top + 10;
       const dx = x2 - x1, dy = y2 - y1;
       const dist = Math.max(1, Math.hypot(dx, dy));
 
-      srcTube.style.setProperty('--tilt', (dx >= 0 ? 20 : -20) + 'deg');
-      srcTube.classList.add('pouring-source');
       surface.style.setProperty('--rise', Math.max(0, dstWater.clientHeight * info.amount / 4) + 'px');
 
       // A curved SVG stream stays connected when tubes wrap onto a new row.
