@@ -47,7 +47,7 @@
     animating: false, paused: false, timer: null,
     hintTimeout: null, confirmAction: null,
     animationToken: 0, animationTimer: null, animationFrame: null,
-    pourSound: null, unlockTimer: null, winPlayed: false,
+    pourSound: null, unlockTimer: null, introTimer: null, winPlayed: false,
     // Small bounded log used by automated verification.
     telemetry: { audio: [], haptics: [] }
   };
@@ -516,7 +516,9 @@
     // The CSS animations and the numeric timer share this timeline, so the
     // liquid lands, the stream stops, and the bottle returns without overlap.
     const returnMs = 220;
-    const delayMs = Math.round(duration * 0.1);
+    // Wait for the bottle to finish tilting before the stream starts, so the
+    // liquid appears to leave the raised lip rather than the bottle's old spot.
+    const delayMs = Math.max(180, Math.round(duration * 0.16));
     const pourMs = Math.max(200, duration - returnMs - delayMs - 20);
     const outMs = Math.max(150, Math.round(pourMs * 0.38));
     const stepMs = Math.round((pourMs * 0.45) / info.amount);
@@ -550,7 +552,7 @@
 
     const splash = document.createElement('i');
     splash.className = 'pour-splash';
-    splash.style.animationDelay = Math.max(80, Math.round(duration * 0.14)) + 'ms';
+    splash.style.animationDelay = (delayMs + 60) + 'ms';
     dstTube.appendChild(splash);
 
     state.animationFrame = requestAnimationFrame(() => {
@@ -625,7 +627,6 @@
       svg.style.setProperty('--stream-delay', delayMs + 'ms');
 
       // Return the tilted tube smoothly before committing the final board.
-      const returnMs = 140;
       state.animationTimer = setTimeout(() => {
         if (token !== state.animationToken) return;
         srcTube.classList.remove('pouring-source');
@@ -683,6 +684,9 @@
     progress.current = id;
     save(PROGRESS_KEY, progress);
     updateHUD();
+    clearTimeout(state.introTimer);
+    boardEl.classList.add('intro');
+    state.introTimer = setTimeout(() => boardEl.classList.remove('intro'), 520);
     renderBoard();
     showScreen('game');
     requestAnimationFrame(sizeTubes);
